@@ -163,7 +163,7 @@ function snapPosition(rect, others) {
 }
 
 function enabledDisplays(displays) {
-  return displays.filter(function(display) { return display.enabled })
+  return displays.filter(function(display) { return display.enabled && !display.mirror })
 }
 
 // Copies of the enabled monitors with `name` placed next to the others, and
@@ -269,6 +269,15 @@ function parseDisplays(raw) {
   }
 }
 
+// Which projection the monitors are in: "duplicate", "extend",
+// "only:<name>", or "" for a mix of on and off.
+function projectMode(displays) {
+  var on = displays.filter(function(d) { return d.enabled })
+  if (on.some(function(d) { return d.mirror })) return "duplicate"
+  if (on.length === displays.length) return "extend"
+  return on.length === 1 ? "only:" + on[0].name : ""
+}
+
 // Text for a notification body, shown as it is. The shell decodes entities
 // there and then draws some tags, so escaping does not help: a zero-width
 // space keeps either from forming.
@@ -294,6 +303,7 @@ if (typeof module !== "undefined") {
     resolutions: resolutions,
     bestRateFor: bestRateFor,
     parseDisplays: parseDisplays,
+    projectMode: projectMode,
     plain: plain
   }
 }

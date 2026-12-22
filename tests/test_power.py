@@ -38,3 +38,17 @@ class Power(unittest.TestCase):
                     mock.patch.object(d, "hyprctl", return_value="ok") as hyprctl:
                 d.cmd_rescue()
             self.assertEqual(hyprctl.call_count, calls)
+
+
+class Project(unittest.TestCase):
+    def test_plans_turn_monitors_on_before_off(self):
+        plan = d.project_plan("only", "HDMI-A-1", LIVE)
+        self.assertEqual([(m["name"], off) for m, off, _ in plan], [("HDMI-A-1", False), ("DP-1", True)])
+        plan = d.project_plan("duplicate", "", LIVE)
+        self.assertEqual([(m["name"], mirror) for m, _, mirror in plan], [("DP-1", ""), ("HDMI-A-1", "DP-1")])
+        self.assertRaises(ValueError, d.project_plan, "only", "DP-9", LIVE)
+
+    def test_extend_drops_the_mirror(self):
+        copy, _ = d.set_disabled(RULE, LIVE[1], LIVE, False, "DP-1")
+        self.assertIn('mirror = "DP-1"', copy)
+        self.assertEqual(d.set_disabled(copy, LIVE[1], LIVE, False)[0], RULE)

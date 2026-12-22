@@ -198,6 +198,7 @@ Panel {
 
   readonly property var visibleSections: {
     var list = []
+    if (displays.length > 1) list.push("project")
     if (activeTab === "daily") {
       var scenes = extras && Array.isArray(extras.scenes) ? extras.scenes : []
       if (scenes.length > 0) list.push("scenes")
@@ -231,11 +232,12 @@ Panel {
       return extras && Array.isArray(extras.scenes) ? extras.scenes.length : 0
     if (section === "scenesave" || section === "advanced") return 1
     if (section === "monitors") return displays.length
+    if (section === "project") return projectChoices.length
     return 0
   }
 
   function sectionHasPills(section) {
-    return section === "orientation" || section === "resolution" || section === "refresh" || section === "vrr" || section === "scale" || section === "edges"
+    return section === "orientation" || section === "resolution" || section === "refresh" || section === "vrr" || section === "scale" || section === "edges" || section === "project"
       || section === "scenes" || section === "scenesave" || section === "advanced" || section === "hotplugscene" || section === "gamescene"
   }
 
@@ -288,7 +290,9 @@ Panel {
 
   function activateCursor() {
     var scenes = extras && Array.isArray(extras.scenes) ? extras.scenes : []
-    if (focusSection === "orientation") {
+    if (focusSection === "project") {
+      if (projectChoices[selectedIndex]) project(projectChoices[selectedIndex].id)
+    } else if (focusSection === "orientation") {
       if (orientations[selectedIndex]) setOrientation(orientations[selectedIndex].transform)
     } else if (focusSection === "resolution") {
       if (resolutions[selectedIndex]) setResolution(resolutions[selectedIndex])
@@ -384,6 +388,8 @@ Panel {
     function toggle() { root.toggle() }
     function show() { root.open() }
     function hide() { root.close() }
+    // omarchy-shell omarchy.monitor project, for Super+P.
+    function project() { root.projectIpc() }
     // omarchy-shell omarchy.monitor scene "Games", for a keybinding.
     function scene(name: string): string { return root.sceneIpc(name) }
   }
@@ -591,6 +597,30 @@ Panel {
     root.trialDeadline = 0
     trialProc.command = ["/usr/bin/python3", "-B", root.backend, action]
     trialProc.running = true
+  }
+
+  readonly property var projectChoices: {
+    var list = [{ id: "extend", label: translations.t("project.extend") },
+                { id: "duplicate", label: translations.t("project.duplicate") }]
+    for (var i = 0; i < displays.length; i++)
+      list.push({ id: "only:" + displays[i].name,
+                  label: translations.t("project.only").arg(displays[i].model || displays[i].name) })
+    return list
+  }
+
+  function project(id) {
+    if (actionProc.running || id === Model.projectMode(displays)) return
+    var parts = id.split(":")
+    var args = parts.length > 1 ? ["only", parts[1]] : [parts[0]]
+    actionProc.command = ["/usr/bin/python3", "-B", root.backend, "project"].concat(args)
+    actionProc.running = true
+  }
+
+  function projectIpc() {
+    root.open()
+    root.focusSection = "project"
+    root.selectedIndex = 0
+    root.cursorActive = true
   }
 
   function toggleDisplay(name, enabled) {
@@ -1207,6 +1237,8 @@ Panel {
             spacing: Style.space(12)
             enabled: !root.trialActive
             opacity: root.trialActive ? 0.45 : 1
+
+            ProjectSection { plugin: root }
 
             // ---------- Quick Monitor Selector Chips (always visible on Daily & Config) ----------
             Grid {

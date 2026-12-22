@@ -565,12 +565,16 @@ def gdk_scale_for(targets):
     return max(1, math.floor(min(t["scale"] for t in targets) + 0.5))
 
 
-def set_disabled(text, monitor, live, off):
+def is_mirror(monitor):
+    return str(monitor.get("mirrorOf") or "none") != "none"
+
+
+def set_disabled(text, monitor, live, off, mirror=""):
     """Return (monitors.lua, rule fields) with the monitor's rule turned off or on.
 
     Off adds `disabled = true` and keeps the rest of the rule, so turning the
     monitor back on brings its mode and position back. On removes it, and drops
-    a rule that says nothing else.
+    a rule that says nothing else. `mirror` names a monitor to show a copy of.
     """
     desc = unique_description(monitor, live)
     output = f"desc:{desc}" if desc else monitor["name"]
@@ -588,10 +592,13 @@ def set_disabled(text, monitor, live, off):
         if match[2]:
             comment = f"  {match[2]}"
     merged.pop("disabled", None)
+    merged.pop("mirror", None)
     merged["output"] = f'"{output}"'
     if off:
         merged["disabled"] = "true"
-    keep = off or len(merged) > 1
+    elif mirror:
+        merged["mirror"] = f'"{mirror}"'
+    keep = len(merged) > 1
     if naming:
         at = naming[-1]
         for index in reversed(naming):
@@ -633,10 +640,13 @@ def cmd_power(name, state):
             raise RuntimeError("can't turn off the only active monitor")
         # The other monitors' rules are written too: taking over from Omarchy's
         # saved settings would otherwise put them back to Hyprland's defaults.
-        targets = [validate(snapshot(m), live) for m in others]
+        targets = [validate(snapshot(m), live) for m in others if not is_mirror(m)]
+        copies = [m for m in others if off and is_mirror(m)]
         changed = {}
 
         def edit(text):
+            for copy in copies:
+                text, _ = set_disabled(text, copy, live, False)
             text, changed["rule"] = set_disabled(text, monitor, live, off)
             return text
 
@@ -645,6 +655,51 @@ def cmd_power(name, state):
         output = hyprctl("eval", rule).strip()
         if output != "ok":
             raise RuntimeError(output or "hyprctl eval failed")
+        sync_greeter()
+        sync_boot()
+
+
+def project_plan(mode, name, live):
+    """[(monitor, off, mirror)] for a mode, the monitors that stay on first."""
+    if mode == "extend":
+        return [(m, False, "") for m in live]
+    if mode == "only":
+        if not any(m["name"] == name for m in live):
+            raise ValueError(f"unknown monitor: {name!r}")
+        plan = [(m, m["name"] != name, "") for m in live]
+    elif mode == "duplicate":
+        shown = [m for m in live if not m.get("disabled") and not is_mirror(m)]
+        source = next((m for m in shown if m.get("focused")), (shown or live)[0])["name"]
+        plan = [(m, False, "" if m["name"] == source else source) for m in live]
+    else:
+        raise ValueError("project takes extend, duplicate or only NAME")
+    return sorted(plan, key=lambda step: (step[1], bool(step[2])))
+
+
+def cmd_project(mode, name=""):
+    """Extend, duplicate or show on one monitor only, kept across reloads."""
+    with monitors_lock():
+        live = [m for m in live_monitors() if is_real(m) and NAME_RE.match(m["name"])]
+        if len(live) < 2:
+            raise RuntimeError("only one monitor is connected")
+        if load_trial():
+            raise RuntimeError("a refresh-rate change is waiting for confirmation")
+        plan = project_plan(mode, name, live)
+        targets = [validate(snapshot(m), live) for m in live
+                   if not m.get("disabled") and not is_mirror(m)]
+        rules = []
+
+        def edit(text):
+            for monitor, off, mirror in plan:
+                text, fields = set_disabled(text, monitor, live, off, mirror)
+                rules.append(render_rule(fields) if off else turn_on_rule(fields))
+            return text
+
+        persist(targets, live, edit=edit)
+        for rule in rules:
+            output = hyprctl("eval", rule).strip()
+            if output != "ok":
+                raise RuntimeError(output or "hyprctl eval failed")
         sync_greeter()
         sync_boot()
 
@@ -782,6 +837,7 @@ def cmd_state():
             "model": monitor.get("model", ""),
             "focused": bool(monitor.get("focused")),
             "enabled": not monitor.get("disabled"),
+            "mirror": is_mirror(monitor),
             "availableModes": monitor.get("availableModes", []),
         })
     folder = vertical_backgrounds_dir()
@@ -868,7 +924,8 @@ def cmd_vrr(name, mode):
         # persist() builds the orientation block from every monitor it's given,
         # so hand it all of them, but rewrite only this one's rule: the others
         # keep theirs as written ("preferred", "auto", ...).
-        targets = [validate(snapshot(m), live) for m in live if not m.get("disabled")]
+        targets = [validate(snapshot(m), live) for m in live
+                   if not m.get("disabled") and not is_mirror(m)]
         targets = [{**t, "vrr": int(mode)} if t["name"] == name else t for t in targets]
         target = next(t for t in targets if t["name"] == name)
         # Saved first: if the file can't take it, nothing changes live either.
@@ -1005,7 +1062,7 @@ def match_monitor(saved, live):
 
 def capture_scene(name):
     """How the monitors, the keyboard and the mini screen are set up now."""
-    live = [m for m in live_monitors() if not m.get("disabled")]
+    live = [m for m in live_monitors() if not m.get("disabled") and not is_mirror(m)]
     names = [m["name"] for m in live]
     with ThreadPoolExecutor(max_workers=max(1, len(names))) as pool:
         levels = dict(zip(names, pool.map(read_brightness, names)))
@@ -1846,7 +1903,7 @@ def cmd_dim():
 COMMANDS = {"state": cmd_state, "brightness": cmd_brightness, "apply": cmd_apply,
             "keep": cmd_keep, "revert": cmd_revert, "rollback": cmd_rollback,
             "sync-greeter": cmd_sync_greeter, "sync-boot": cmd_sync_boot,
-            "vrr": cmd_vrr, "power": cmd_power, "rescue": cmd_rescue, "extras": cmd_extras, "scene-save": cmd_scene_save, "scene-apply": cmd_scene_apply,
+            "vrr": cmd_vrr, "power": cmd_power, "project": cmd_project, "rescue": cmd_rescue, "extras": cmd_extras, "scene-save": cmd_scene_save, "scene-apply": cmd_scene_apply,
             "scene-delete": cmd_scene_delete, "schedule": cmd_schedule, "schedule-set": cmd_schedule_set,
             "brightness-hold": cmd_brightness_hold, "game": cmd_game, "game-set": cmd_game_set,
             "hotplug": cmd_hotplug, "hotplug-set": cmd_hotplug_set,
